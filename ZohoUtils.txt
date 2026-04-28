@@ -1,0 +1,1003 @@
+================================================================================
+ZOHOUTILS - COMPREHENSIVE ARCHITECTURE, DEPLOYMENT, AND OPERATIONS DOCUMENTATION
+Zoho WorkDrive Folder Scanner and Export Utility
+Version: 1.0
+Last Updated: April 28, 2026
+================================================================================
+
+SECTION 1: PROJECT OVERVIEW
+================================================================================
+
+Project Name:
+- ZohoUtils
+
+Developer:
+- Sujay Vivek
+
+Purpose:
+- Recursively scan a Zoho WorkDrive folder tree
+- Collect every folder and file path reachable from a configured parent folder
+- Export the discovered structure to an Excel workbook for reporting and auditing
+- Refresh Zoho OAuth access tokens automatically when they expire
+- Preserve refreshed access tokens in the local secret file generated from .env.example
+
+Project Type:
+- Python-based Zoho WorkDrive scanner and exporter
+- API-driven metadata traversal utility
+- Spreadsheet generation tool for cloud inventory reporting
+
+Primary Outcome:
+- Produces a structured inventory of all files discovered under a Zoho WorkDrive parent folder
+- Saves the inventory to zoho_workdrive_files.xlsx
+
+Current Workspace Surface:
+- README.md
+- requirements.txt
+- zoho_workdrive_scanner.py
+- zoho_workdrive_files.xlsx
+- venv/ (local virtual environment)
+- .env.example (recommended local configuration template)
+
+Primary Dependencies:
+- Python 3.6+ compatible runtime, with current implementation tested against modern Python 3 environments
+- python-dotenv for loading local configuration
+- requests for Zoho API communication
+- pandas for tabular output and Excel export
+- openpyxl for writing .xlsx files
+
+Core Design Goal:
+- Keep the utility lightweight, API-focused, and self-contained
+- Avoid complex orchestration layers
+- Favor direct recursive traversal, token refresh, and Excel export
+
+================================================================================
+
+SECTION 2: SYSTEM ARCHITECTURE
+================================================================================
+
+2.1 HIGH-LEVEL ARCHITECTURE FLOW
+--
+
+    ┌──────────────────────────────────────────────┐
+    │  Local Configuration                         │
+    │  - .env.example template                     │
+    │  - Local secret file created from template    │
+    │  - Zoho OAuth and folder configuration       │
+    └───────────────┬──────────────────────────────┘
+                    │
+                    ▼
+    ┌──────────────────────────────────────────────┐
+    │  zoho_workdrive_scanner.py                   │
+    │  - Loads configuration                       │
+    │  - Refreshes access token                     │
+    │  - Starts recursive scan                     │
+    └───────────────┬──────────────────────────────┘
+                    │
+        ┌───────────┴───────────┐
+        │                       │
+        ▼                       ▼
+    ┌──────────────┐      ┌──────────────────────┐
+    │ Zoho OAuth    │      │ Zoho WorkDrive API   │
+    │ Token Refresh │      │ Folder Children List  │
+    └──────┬───────┘      └──────────┬───────────┘
+           │                         │
+           └──────────┬──────────────┘
+                      │
+                      ▼
+    ┌──────────────────────────────────────────────┐
+    │ Recursive Folder Traversal                   │
+    │ - Detect folders vs files                    │
+    │ - Follow pagination                          │
+    │ - Recurse into subfolders                    │
+    └───────────────┬──────────────────────────────┘
+                    │
+                    ▼
+    ┌──────────────────────────────────────────────┐
+    │ In-Memory File Inventory                     │
+    │ - Path                                       │
+    │ - Name                                       │
+    │ - ID                                         │
+    └───────────────┬──────────────────────────────┘
+                    │
+                    ▼
+    ┌──────────────────────────────────────────────┐
+    │ Excel Export                                 │
+    │ - zoho_workdrive_files.xlsx                  │
+    │ - Generated via pandas + openpyxl            │
+    └──────────────────────────────────────────────┘
+
+2.2 CONTROL PLANE SUMMARY
+--
+
+- The scanner starts by loading environment values from the local secret file that is derived from .env.example
+- It refreshes the access token before traversal begins
+- It scans the configured parent folder ID using the Zoho WorkDrive API
+- It paginates folder content requests so large folders can be handled reliably
+- It uses recursive descent to explore nested folders
+- It writes the final inventory to Excel only after the traversal completes
+
+2.3 DATA FLOW SUMMARY
+--
+
+- Input: Zoho OAuth credentials and a parent folder ID
+- Processing: recursive API traversal, folder/file classification, pagination handling
+- Output: an Excel workbook with full path metadata
+- Side effect: refreshed access token persisted back to the local secret file
+
+================================================================================
+
+SECTION 3: COMPONENT ARCHITECTURE
+================================================================================
+
+3.1 SINGLE-SCRIPT APPLICATION MODEL
+--
+
+ZohoUtils is intentionally compact. The entire operational flow currently lives in one script:
+
+- zoho_workdrive_scanner.py
+  - Loads environment variables
+  - Refreshes the Zoho OAuth access token
+  - Requests folder contents from the Zoho WorkDrive API
+  - Recursively descends through nested folders
+  - Distinguishes folders from files using attributes and type fallback
+  - Accumulates discovered files in memory
+  - Exports the final file list to Excel
+
+3.2 FUNCTION-LEVEL RESPONSIBILITIES
+--
+
+refresh_access_token()
+- Exchanges the refresh token for a new access token
+- Reads the OAuth token endpoint response
+- Extracts access_token and expires_in
+- Persists the new access token into the local secret file when available
+- Returns the token and expiry metadata
+
+initialize_token_state()
+- Creates a mutable token state object
+- Stores the current access token in memory
+- Precomputes a safe refresh boundary before expiry
+- Prevents recursion from using stale token strings
+
+ensure_valid_token(token_state, force_refresh=False)
+- Returns a valid access token for API calls
+- Refreshes the token if it is near expiry or if a forced refresh is requested
+- Updates the shared token state in place so recursive calls all observe the same current token
+
+get_folder_contents(folder_id, token_state)
+- Calls the Zoho WorkDrive folder listing endpoint
+- Sends team context through the X-Team-Id header when configured
+- Requests children using offset/limit pagination
+- Retries once after a token-expiration response pattern is detected
+- Returns all items collected from the folder
+
+traverse_folder(folder_id, current_path, token_state)
+- Recursively walks the folder tree depth-first
+- Builds the full path for each discovered item
+- Recurses into folders
+- Adds files to the global in-memory inventory list
+
+main()
+- Prints a banner and startup status
+- Initializes the token state
+- Starts traversal from the configured parent folder ID
+- Converts collected rows into a pandas DataFrame
+- Exports the final Excel workbook
+
+3.3 STATE AND MEMORY MODEL
+--
+
+- all_files is the primary in-memory accumulator
+- token_state is a mutable dictionary shared across recursive calls
+- The design avoids passing raw token strings around as immutable snapshots
+- This prevents deep recursive calls from holding stale authorization data
+
+================================================================================
+
+SECTION 4: DIRECTORIES, FILES, AND WORKSPACE ORGANIZATION
+================================================================================
+
+4.1 CURRENT WORKSPACE ROOT
+--
+
+The current workspace contains a minimal but complete scanner surface:
+
+- README.md
+- requirements.txt
+- zoho_workdrive_scanner.py
+- ZohoUtils.txt
+- zoho_workdrive_files.xlsx
+- venv/ (local environment)
+- local secret file created from .env.example when configured
+
+4.2 FILE DESCRIPTIONS
+--
+
+README.md
+- Short usage guide for the scanner
+- Explains installation, execution, and output
+- Describes the Excel columns produced by the scan
+- Highlights recursive traversal and token refresh behavior
+
+requirements.txt
+- Lists the runtime dependencies
+- Current packages:
+  - python-dotenv==1.0.0
+  - requests==2.31.0
+  - pandas==2.2.0
+  - openpyxl==3.1.2
+
+zoho_workdrive_scanner.py
+- Main executable script
+- Contains the OAuth refresh logic, traversal logic, and Excel export
+- Uses only a small number of functions for clarity and maintainability
+
+zoho_workdrive_files.xlsx
+- Generated output workbook
+- Contains discovered items with three columns:
+  - Path
+  - Name
+  - ID
+- Overwritten or regenerated on each successful scan depending on execution flow
+
+4.3 RECOMMENDED LOCAL CONFIGURATION FILES
+--
+
+- .env.example
+  - Template for local settings
+  - Should document the expected environment variables without exposing secrets
+  - Can be copied to a local secret file for actual execution
+
+Recommended local secret variables:
+- ZOHO_ACCESS_TOKEN
+- ZOHO_API_DOMAIN
+- ZOHO_PARENT_FOLDER_ID
+- ZOHO_TEAM_ID
+- ZOHO_REFRESH_TOKEN
+- ZOHO_CLIENT_ID
+- ZOHO_CLIENT_SECRET
+
+4.4 LOGICAL FILE CATEGORIES
+--
+
+- Source code
+  - zoho_workdrive_scanner.py
+- Documentation
+  - README.md
+  - ZohoUtils.txt
+- Dependencies
+  - requirements.txt
+- Generated artifacts
+  - zoho_workdrive_files.xlsx
+- Local runtime environment
+  - venv/
+  - local secret file based on .env.example
+
+================================================================================
+
+SECTION 5: API INTEGRATION AND AUTHORIZATION
+================================================================================
+
+5.1 ZOHO AUTHENTICATION MODEL
+--
+
+- The utility uses OAuth 2.0 refresh-token flow
+- The refresh token is exchanged for a short-lived access token
+- The access token is used for folder listing requests
+- Token expiry is handled proactively before a request fails during traversal
+- If the API indicates token expiration, the scanner refreshes and retries
+
+5.2 ENDPOINTS USED
+--
+
+OAuth token refresh endpoint:
+- https://accounts.zoho.com/oauth/v2/token
+
+Folder children listing endpoint:
+- {ZOHO_API_DOMAIN}/workdrive/api/v1/files/{folder_id}/files
+
+5.3 REQUEST HEADERS AND PARAMETERS
+--
+
+Token refresh request payload:
+- refresh_token
+- client_id
+- client_secret
+- grant_type=refresh_token
+
+Folder listing headers:
+- Authorization: Zoho-oauthtoken <access_token>
+- X-Team-Id: <ZOHO_TEAM_ID> when provided
+
+Pagination parameters:
+- page[offset]
+- page[limit]
+
+Default pagination values:
+- offset: 0
+- limit: 50
+
+5.4 TOKEN MANAGEMENT DETAILS
+--
+
+- Access tokens are loaded into a mutable token state object
+- The scanner refreshes the token slightly before expiry to reduce mid-scan failures
+- The refresh buffer is intentionally conservative
+- If a request returns an authorization failure pattern, the scanner attempts a forced refresh and retries once
+- The refreshed access token is written back to the local secret file when possible
+
+5.5 FOLDER TYPE DETECTION
+--
+
+- The scanner classifies each item by checking multiple signals
+- It reads attributes.is_folder first when present
+- If that field is missing, it falls back to the type attribute from either item attributes or the top-level item object
+- This fallback prevents folders from being misclassified as files when WorkDrive responses vary slightly
+- The classification behavior is important for recursive traversal correctness
+
+================================================================================
+
+SECTION 6: DATA STRUCTURE AND OUTPUT FORMAT
+================================================================================
+
+6.1 IN-MEMORY RECORD STRUCTURE
+--
+
+Each discovered file is stored as a dictionary with these keys:
+- Path
+- Name
+- ID
+
+Example logical record:
+- Path: india/karnataka/updates/report.pdf
+- Name: report.pdf
+- ID: 1234567890
+
+6.2 EXCEL OUTPUT FORMAT
+--
+
+Workbook file name:
+- zoho_workdrive_files.xlsx
+
+Workbook columns:
+- Path
+- Name
+- ID
+
+Column meanings:
+- Path: complete folder path plus filename relative to the scanned parent folder
+- Name: item name only
+- ID: Zoho WorkDrive item identifier
+
+6.3 OUTPUT CHARACTERISTICS
+--
+
+- Output is tabular and easy to filter in spreadsheet tools
+- The file can be used for audits, backups, inventory comparison, and migration planning
+- The export preserves the hierarchy discovered during traversal through the Path column
+- The report is suitable for downstream processing in Excel, Power BI, or scripts that consume .xlsx files
+
+================================================================================
+
+SECTION 7: FEATURES AND CAPABILITIES
+================================================================================
+
+7.1 CORE FEATURES
+--
+
+Recursive folder traversal:
+- Walks the folder tree depth-first
+- Handles arbitrarily nested folder structures limited by API reachability and recursion depth
+- Reuses the current token state during recursion
+
+Access token refresh:
+- Automatically obtains a fresh access token before scanning
+- Refreshes again if the token expires mid-scan
+- Persists the renewed token for future runs
+
+Pagination support:
+- Fetches folder contents in chunks
+- Avoids missing items from large folders
+- Continues until the returned item count is smaller than the page limit
+
+Excel export:
+- Produces a clean workbook with one row per file discovered
+- Uses pandas and openpyxl for output generation
+
+Progress reporting:
+- Prints folder entry and file discovery messages during the scan
+- Makes long traversals observable without a separate logging framework
+
+7.2 ADVANCED BEHAVIORS
+--
+
+Shared mutable token state:
+- All recursive calls share the same token_state object
+- Prevents stale token propagation in deep traversal chains
+
+Retry-on-expiration pattern:
+- If the API signals token expiration, the scanner refreshes and retries the same request
+- This reduces the chance of losing work partway through a large scan
+
+Type fallback classification:
+- Uses both attributes and top-level fields to determine whether an item is a folder
+- This is resilient against slight response shape changes from Zoho WorkDrive
+
+In-memory aggregation:
+- Keeps discovered rows in memory until traversal is complete
+- Simplifies output generation and avoids partial files
+
+7.3 LIMITATIONS AND TRADEOFFS
+--
+
+- The script is single-process and sequential
+- It does not use multiprocessing or threads
+- It does not write intermediate checkpoints during a scan
+- Very large folder trees may require a long-running session
+- The current output format is inventory-oriented rather than metadata-rich
+
+================================================================================
+
+SECTION 8: PERFORMANCE AND RUNTIME PROFILE
+================================================================================
+
+8.1 RUNTIME DRIVERS
+--
+
+The total runtime depends mainly on:
+- Number of folders
+- Total number of items
+- Folder nesting depth
+- API latency
+- Network quality
+- Token refresh frequency
+- Pagination volume
+
+8.2 REQUEST-LEVEL PERFORMANCE
+--
+
+- Each folder page request returns up to 50 items by default
+- Large folders may require multiple API calls
+- Recursion depth increases traversal time linearly with the size of the tree
+- Most runtime is network-bound rather than CPU-bound
+
+8.3 TYPICAL RUN TIME ESTIMATES
+--
+
+Small folder tree:
+- Usually completes in seconds to a few minutes
+- Common when the parent folder contains only a handful of nested folders
+
+Medium folder tree:
+- Usually completes in a few minutes
+- Typical for active team folders with several hundred items
+
+Large folder tree:
+- Can take several minutes to tens of minutes
+- Depends on pagination count and folder depth
+
+8.4 RESOURCE USAGE
+--
+
+CPU:
+- Low overall usage
+- Mainly JSON parsing, DataFrame creation, and Excel writing
+
+Memory:
+- Moderate and proportional to the total number of discovered items
+- all_files grows in memory until export time
+
+Disk:
+- Minimal until Excel export occurs
+- One workbook file is written at the end of a successful run
+
+Network:
+- Primary cost center
+- OAuth token refresh and WorkDrive traversal both depend on internet connectivity
+
+================================================================================
+
+SECTION 9: SETUP AND CONFIGURATION
+================================================================================
+
+9.1 PREREQUISITES
+--
+
+- Python 3.6 or later
+- pip package manager
+- Internet connectivity
+- Access to the target Zoho WorkDrive workspace
+- OAuth client credentials for the Zoho app
+
+9.2 LOCAL ENVIRONMENT SETUP
+--
+
+Step 1: Create or activate a virtual environment
+- python -m venv venv
+- venv\Scripts\activate on Windows
+- source venv/bin/activate on Linux or macOS
+
+Step 2: Install dependencies
+- pip install -r requirements.txt
+
+Step 3: Create a local secret file from .env.example
+- Copy the template to a local secret file
+- Fill in the Zoho OAuth and folder values
+- Keep the resulting file private
+
+Step 4: Verify the parent folder ID
+- Confirm the configured parent folder ID points to the intended WorkDrive root
+- Make sure the configured team context is correct if your tenant uses team-scoped access
+
+Step 5: Run the scanner
+- python zoho_workdrive_scanner.py
+
+9.3 EXPECTED CONFIGURATION VARIABLES
+--
+
+- ZOHO_ACCESS_TOKEN
+- ZOHO_API_DOMAIN
+- ZOHO_PARENT_FOLDER_ID
+- ZOHO_TEAM_ID
+- ZOHO_REFRESH_TOKEN
+- ZOHO_CLIENT_ID
+- ZOHO_CLIENT_SECRET
+
+9.4 CONFIGURATION GUIDELINES
+--
+
+- Use the production API domain that matches your Zoho region
+- Keep the parent folder ID stable across runs so reports are comparable
+- Refresh token and client credentials should be treated as secrets
+- The access token should be considered short-lived and replaceable
+- The local secret file should be excluded from source control
+
+9.5 SETUP VALIDATION CHECKLIST
+--
+
+- Confirm Python runs in the chosen virtual environment
+- Confirm `requests`, `pandas`, `openpyxl`, and `python-dotenv` are installed
+- Confirm the local secret file is present and populated
+- Confirm the configured parent folder exists and is accessible
+- Confirm the scan produces `zoho_workdrive_files.xlsx`
+
+================================================================================
+
+SECTION 10: EXECUTION AND COMMAND REFERENCE
+================================================================================
+
+10.1 STANDARD EXECUTION
+--
+
+Primary run command:
+- python zoho_workdrive_scanner.py
+
+What it does:
+- Loads configuration from the local secret file
+- Refreshes the OAuth token
+- Starts recursive scanning at the configured parent folder
+- Exports the final result to Excel
+
+10.2 TYPICAL OUTPUT FLOW
+--
+
+- Print startup banner
+- Refresh access token
+- Print confirmation of token refresh
+- Start folder scan from the configured parent folder
+- Print each folder visited
+- Print each file discovered
+- Write Excel workbook on completion
+- Print final summary
+
+10.3 TERMINAL OUTPUT CHARACTERISTICS
+--
+
+- The script uses simple console output instead of a logging framework
+- Progress is visible while traversal is running
+- Token refresh events are explicitly reported
+- Folder entry and file discovery messages help identify traversal progress
+
+10.4 FAILURE MODES DURING EXECUTION
+--
+
+- Token refresh fails and the scan stops early
+- Folder request returns a network or authorization error
+- Folder classification ambiguity causes a missing recursion branch
+- Excel export fails because of a missing dependency
+
+================================================================================
+
+SECTION 11: DEPLOYMENT METHOD
+================================================================================
+
+11.1 LOCAL DEPLOYMENT
+--
+
+Recommended local workflow:
+- Clone or copy the project files into a workspace directory
+- Create a virtual environment
+- Install dependencies from requirements.txt
+- Prepare the local secret file from .env.example
+- Run the scanner from a terminal
+- Review the generated Excel workbook in the project root
+
+11.2 AWS EC2 DEPLOYMENT OVERVIEW
+--
+
+Target environment:
+- Amazon Linux 2 or a similar Linux distribution
+- Python 3 installed on the instance
+- Outbound internet access to Zoho API endpoints
+- Sufficient disk space for virtual environment and workbook output
+
+Deployment principles:
+- Keep the utility in a dedicated project directory
+- Use a virtual environment on the server
+- Store secrets outside version control
+- Use full paths in cron jobs if the script is automated
+
+11.3 DEPLOYMENT SEQUENCE
+--
+
+- Provision or access the EC2 instance
+- Install Python and pip if needed
+- Create the ZohoUtils project directory
+- Transfer project files using SCP
+- Set up a virtual environment
+- Install dependencies
+- Add or update the local secret file
+- Run the scanner manually once to verify success
+- Optionally schedule periodic execution with cron
+
+11.4 SCP COMMANDS
+--
+
+These commands are adapted for ZohoUtils-style deployment to EC2.
+Update hostnames, key paths, and destination paths for your environment.
+
+SSH into the server:
+- ssh -i "data-upload-key.pem" ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com
+
+Create a project directory on the server:
+- mkdir -p /home/ec2-user/ZohoUtils
+- cd /home/ec2-user/ZohoUtils
+
+Upload the main project files:
+- scp -i "data-upload-key.pem" zoho_workdrive_scanner.py requirements.txt README.md ZohoUtils.txt ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/ZohoUtils/
+
+Upload the full project folder recursively if needed:
+- scp -i "data-upload-key.pem" -r /path/to/ZohoUtils ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/
+
+Download the generated Excel report from EC2:
+- scp -i "data-upload-key.pem" ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/ZohoUtils/zoho_workdrive_files.xlsx ./
+
+Download a project backup or logs directory:
+- scp -i "data-upload-key.pem" -r ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/ZohoUtils/logs ./logs_backup/
+
+SSH key hygiene:
+- Keep the .pem key private
+- Restrict permissions on Linux or WSL with chmod 400
+- Never commit the key to source control
+
+11.5 CRON SCHEDULING ON EC2
+--
+
+Example crontab entry for a periodic scan:
+- 0 10 * * * cd /home/ec2-user/ZohoUtils && /home/ec2-user/ZohoUtils/venv/bin/python zoho_workdrive_scanner.py >> /home/ec2-user/ZohoUtils/scan.log 2>&1
+
+Notes:
+- Use absolute paths in cron
+- Redirect stdout and stderr to a log file
+- Ensure the virtual environment Python path is correct
+- Confirm the local secret file is accessible to the cron user
+
+11.6 DEPLOYMENT CHECKLIST
+--
+
+Pre-deployment:
+- Verify the script runs locally
+- Verify all required packages are listed in requirements.txt
+- Verify the local secret file template is available
+- Verify the output workbook is generated correctly
+
+Deployment:
+- Copy files to the server
+- Create and activate the virtual environment
+- Install dependencies
+- Configure credentials and folder IDs
+- Run the scanner once interactively
+
+Post-deployment:
+- Confirm the Excel file is produced on the server
+- Confirm the results match the expected WorkDrive tree
+- Confirm token refresh works under the server network path
+- Confirm any scheduled run logs are readable
+
+================================================================================
+
+SECTION 12: FILE AND DIRECTORY ORGANIZATION BEST PRACTICES
+================================================================================
+
+12.1 WORKSPACE CONVENTIONS
+--
+
+- Keep the project root uncluttered
+- Keep generated outputs separate from source code when possible
+- Keep the local environment isolated in venv/
+- Keep secrets in a local file derived from .env.example
+
+12.2 GENERATED ARTIFACTS
+--
+
+- zoho_workdrive_files.xlsx is the primary generated artifact
+- Additional outputs such as logs can be added later if the project expands
+- The current codebase intentionally avoids a large artifact tree
+
+12.3 SCALABILITY TRADEOFFS
+--
+
+- The simple file layout makes the project easy to copy and deploy
+- The downside is that all logic currently lives in one file
+- If the project grows, a package layout may become more maintainable
+
+================================================================================
+
+SECTION 13: SECURITY AND CREDENTIAL MANAGEMENT
+================================================================================
+
+13.1 SENSITIVE DATA HANDLING
+--
+
+- OAuth client credentials must be treated as secrets
+- Refresh tokens must be treated as secrets
+- Access tokens are short-lived but should still be protected
+- Team IDs and folder IDs are configuration values, not secrets, but should still be handled carefully in shared environments
+
+13.2 RECOMMENDED SECURITY PRACTICES
+--
+
+- Use .env.example as the documented template instead of committing secrets
+- Keep the populated local secret file out of version control
+- Rotate OAuth credentials periodically if the integration changes
+- Use least privilege for the Zoho app scopes
+- Restrict server access if running on EC2
+
+13.3 API FAILURE AND SAFETY BEHAVIOR
+--
+
+- The scanner fails fast if token refresh cannot be completed
+- The scanner retries once for token-expiration cases
+- The scanner does not continue silently with an invalid token
+- The scanner does not modify remote WorkDrive content
+
+================================================================================
+
+SECTION 14: TROUBLESHOOTING AND ERROR HANDLING
+================================================================================
+
+14.1 COMMON ISSUES AND REMEDIES
+--
+
+Issue: Missing dependency such as requests or pandas
+- Install packages with pip install -r requirements.txt
+- Confirm the virtual environment is active
+
+Issue: Token refresh fails
+- Verify the refresh token, client ID, and client secret
+- Confirm the OAuth app is valid
+- Confirm the token endpoint is reachable
+
+Issue: No files are found
+- Confirm the parent folder ID points to a populated WorkDrive folder
+- Confirm the account has access to the target folder tree
+- Confirm the API domain matches the Zoho region
+
+Issue: Folder traversal stops unexpectedly
+- Check for API response errors or network interruptions
+- Confirm the token state is being refreshed correctly
+- Check whether the tree contains unusual objects or permissions barriers
+
+Issue: Excel file is not created
+- Confirm pandas and openpyxl are installed
+- Confirm the scan discovered at least one item
+- Confirm the process has write permission in the project directory
+
+14.2 DEBUGGING APPROACH
+--
+
+- Add temporary print statements around token refresh or request calls
+- Verify the API response payload shape when debugging classification issues
+- Confirm folder items contain attributes.name and attributes.type or equivalent fallback fields
+- Confirm recursion is being triggered for folder items
+
+14.3 OBSERVED IMPLEMENTATION NOTES
+--
+
+- The token refresh result is written back to the local secret file when possible
+- Folder classification uses a fallback path so minor API schema variations do not break recursion
+- The scanner keeps a simple and transparent control flow to reduce debugging complexity
+
+================================================================================
+
+SECTION 15: MAINTENANCE AND OPERATIONS
+================================================================================
+
+15.1 ROUTINE MAINTENANCE
+--
+
+- Update requirements.txt when dependency versions need to change
+- Review the README if the execution model changes
+- Regenerate the Excel report when the source WorkDrive tree changes
+- Validate that OAuth credentials still work after tenant-side changes
+
+15.2 OPERATIONAL MONITORING
+--
+
+- Monitor token refresh behavior during scans
+- Monitor output size as the WorkDrive tree grows
+- Monitor server disk usage if the scanner runs on EC2
+- Monitor the duration of scans over time to detect large-scale WorkDrive growth
+
+15.3 ARCHIVAL PRACTICES
+--
+
+- Keep historical Excel outputs if you need inventory snapshots
+- Archive logs if cron or server-side scheduling is used
+- Preserve .env.example as the canonical template for future configuration
+
+================================================================================
+
+SECTION 16: PERFORMANCE CHARACTERISTICS
+================================================================================
+
+16.1 WHAT DRIVES PERFORMANCE
+--
+
+- Total number of WorkDrive items
+- Response time of Zoho APIs
+- Depth of folder recursion
+- Token refresh frequency
+- Excel export size
+
+16.2 EXPECTED BEHAVIOR BY SCALE
+--
+
+Small deployment:
+- Fast execution
+- Minimal workbook size
+- Low memory overhead
+
+Medium deployment:
+- Several pages of API responses
+- Noticeable but manageable runtime
+- Workbook may contain many hundreds or thousands of rows
+
+Large deployment:
+- Multiple recursive branches
+- More pagination calls
+- Longer end-to-end runtime and larger workbook output
+
+16.3 LIMITS TO WATCH
+--
+
+- Recursion depth is effectively bounded by the folder tree and Python stack limits
+- Large results are held in memory until export completes
+- The tool does not currently chunk or stream workbook output
+
+================================================================================
+
+SECTION 17: EXTENSIBILITY AND FUTURE ENHANCEMENTS
+================================================================================
+
+17.1 POSSIBLE IMPROVEMENTS
+--
+
+- Add command-line arguments for custom output file names
+- Add filters to export only files, only folders, or both
+- Add CSV output alongside Excel output
+- Add summary statistics such as counts per folder level
+- Add structured logging instead of plain print output
+- Split the script into modules if the project expands
+
+17.2 REFACTORING CANDIDATES
+--
+
+- Move configuration handling into a dedicated config module
+- Move API communication into a dedicated WorkDrive client
+- Move traversal logic into a reusable scanner class
+- Replace global all_files state with a return-based accumulator
+
+17.3 FUNCTIONAL ROADMAP
+--
+
+- Support multiple root folders in one run
+- Support incremental scans based on stored state
+- Support export formats beyond Excel
+- Support scheduled scans with rotation of reports
+
+================================================================================
+
+SECTION 18: QUICK REFERENCE GUIDE
+================================================================================
+
+18.1 QUICK COMMANDS
+--
+
+Setup:
+- python -m venv venv
+- venv\Scripts\activate
+- pip install -r requirements.txt
+
+Run:
+- python zoho_workdrive_scanner.py
+
+Deploy to EC2:
+- scp -i "data-upload-key.pem" zoho_workdrive_scanner.py requirements.txt README.md ZohoUtils.txt ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/ZohoUtils/
+
+Download result:
+- scp -i "data-upload-key.pem" ec2-user@ec2-xx-xx-xx-xx.compute-1.amazonaws.com:/home/ec2-user/ZohoUtils/zoho_workdrive_files.xlsx ./
+
+18.2 OUTPUT REFERENCE
+--
+
+Excel columns:
+- Path
+- Name
+- ID
+
+18.3 CONFIGURATION REFERENCE
+--
+
+Environment values used by the scanner:
+- ZOHO_ACCESS_TOKEN
+- ZOHO_API_DOMAIN
+- ZOHO_PARENT_FOLDER_ID
+- ZOHO_TEAM_ID
+- ZOHO_REFRESH_TOKEN
+- ZOHO_CLIENT_ID
+- ZOHO_CLIENT_SECRET
+
+================================================================================
+
+SECTION 19: VERSION HISTORY
+================================================================================
+
+Version 1.0 - April 28, 2026
+- Initial documented release for ZohoUtils
+- Recursive Zoho WorkDrive scanning
+- Automatic OAuth token refresh
+- Excel export of discovered paths
+- Pagination support for large folder listings
+- Local secret file support using .env.example as the template
+- Shared mutable token state for recursive calls
+- Folder type fallback logic for robust WorkDrive traversal
+
+================================================================================
+
+SECTION 20: SUPPORT AND REFERENCE LINKS
+================================================================================
+
+Project Details:
+- Name: ZohoUtils
+- Developer: Sujay Vivek
+- Status: Active utility for Zoho WorkDrive inventory export
+
+Technical Stack:
+- Python
+- Zoho WorkDrive API
+- pandas
+- requests
+- openpyxl
+- python-dotenv
+
+Useful External References:
+- Zoho API Console: https://api-console.zoho.com/
+- Zoho WorkDrive API documentation: use the Zoho developer portal for region-specific API references
+- Python documentation: https://docs.python.org/
+- pandas documentation: https://pandas.pydata.org/
+- requests documentation: https://requests.readthedocs.io/
+
+================================================================================
+END OF ZOHOUTILS DOCUMENTATION
+================================================================================
